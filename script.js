@@ -97,6 +97,124 @@ if (!calm) {
   });
 }
 
+// Pictures: each one turns like a card while the page scrolls, and tilts toward the pointer
+if (!calm) {
+  const shots = [...document.querySelectorAll('.shot')].map((el, i) => ({ el, img: el.firstElementChild, side: i % 2 ? -1 : 1, aim: [0, 0], now: null }));
+  let frame = 0;
+
+  function turnShots() {
+    frame = 0;
+    let moving = false;
+    for (const shot of shots) {
+      if (shot.el.classList.contains('live')) continue; // a 3D scene moves by itself
+      const box = shot.el.getBoundingClientRect();
+      if (box.bottom < -200 || box.top > innerHeight + 200) { shot.now = null; continue; }
+      // -1 leaving at the top, 0 in the middle of the screen, 1 arriving at the bottom
+      const pass = Math.max(-1, Math.min(1, (box.top + box.bottom - innerHeight) / (innerHeight + box.height)));
+      const far = Math.max(0, Math.abs(pass) - 0.2) / 0.8;
+      const goal = [Math.sign(pass) * far * 34 + shot.aim[0], shot.side * pass * 20 + shot.aim[1], 1 - far * 0.1, 50 + pass * 50];
+      shot.now = shot.now ? shot.now.map((n, i) => n + (goal[i] - n) * 0.16) : goal;
+      if (shot.now.some((n, i) => Math.abs(goal[i] - n) > (i === 2 ? 0.001 : 0.05))) moving = true;
+      const [x, y, size, pan] = shot.now;
+      shot.el.style.transform = `perspective(900px) rotateX(${x.toFixed(2)}deg) rotateY(${y.toFixed(2)}deg) scale(${size.toFixed(3)})`;
+      shot.img.style.objectPosition = `50% ${pan.toFixed(1)}%`;
+    }
+    if (moving) frame = requestAnimationFrame(turnShots);
+  }
+  const turn = () => { frame ||= requestAnimationFrame(turnShots); };
+
+  if (shots.length) {
+    turn();
+    addEventListener('scroll', turn, { passive: true });
+    addEventListener('resize', turn);
+    if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      for (const shot of shots) {
+        const area = shot.el.closest('.service') || shot.el;
+        area.addEventListener('pointermove', (e) => {
+          const box = area.getBoundingClientRect();
+          shot.aim = [(0.5 - (e.clientY - box.top) / box.height) * 16, ((e.clientX - box.left) / box.width - 0.5) * 24];
+          turn();
+        });
+        area.addEventListener('pointerleave', () => { shot.aim = [0, 0]; turn(); });
+      }
+    }
+  }
+}
+
+// 3D scenes that play with the scroll: large ones on the Services page, small ones in the homepage list.
+// Where 3D cannot run, or motion is not wanted, the photo and the list stay as they are.
+const loaders = []; // once one scene is ready the next one loads quietly, so it is there before the visitor is
+
+// `box` is watched, `progress` gives 0 to 1, `slot` is the space to fill, `small` shows the whole scene in it
+function playScene({ name, box, parent, slot, small, progress, show, ready, fail }) {
+  let scene = null, near = false, started = false, shown = -1, frame = 0;
+
+  const update = () => {
+    frame = 0;
+    const goal = Math.min(1, Math.max(0, progress()));
+    if (goal === shown) return;
+    shown = shown < 0 || Math.abs(goal - shown) < 0.0004 ? goal : shown + (goal - shown) * 0.16;
+    const step = scene.draw(shown);
+    show?.(step);
+    if (shown !== goal && near) frame = requestAnimationFrame(update);
+  };
+  const ask = () => { if (scene && near) frame ||= requestAnimationFrame(update); };
+  const measure = () => { if (scene && near) { scene.measure(); shown = -1; ask(); } };
+
+  const load = async () => {
+    if (started) return loaders.shift()?.();
+    started = true;
+    const canvas = document.createElement('canvas');
+    canvas.setAttribute('aria-hidden', 'true');
+    try {
+      const { story } = await import('./scene.js');
+      parent.append(canvas);
+      scene = await story(canvas, slot, name, small);
+      ready?.();
+      measure();
+      requestAnimationFrame(() => canvas.classList.add('ready'));
+    } catch {
+      canvas.remove();
+      fail?.();
+    }
+    setTimeout(() => loaders.shift()?.(), 200);
+  };
+  loaders.push(load);
+  new IntersectionObserver(([entry]) => {
+    near = entry.isIntersecting;
+    if (near && !started) load();
+    else if (near) measure();
+    else { cancelAnimationFrame(frame); frame = 0; scene?.rest(); }
+  }, { rootMargin: '1400px' }).observe(box);
+  addEventListener('scroll', ask, { passive: true });
+  addEventListener('resize', measure);
+}
+
+const stories = !calm && innerHeight >= 600 ? [...document.querySelectorAll('.story')] : [];
+stories.forEach((section) => section.classList.add('story-on')); // all at once, so links to a section land in the right place
+stories.forEach((section) => {
+  const track = section.querySelector('.story-track');
+  const stageBox = section.querySelector('.story-stage');
+  const items = [...section.querySelectorAll('[data-page]')];
+  playScene({
+    name: section.id, box: track, parent: stageBox, slot: section.querySelector('.story-slot'),
+    progress: () => { const at = track.getBoundingClientRect(); return -at.top / (at.height - stageBox.offsetHeight); },
+    show: (step) => items.forEach((item) => item.classList.toggle('now', +item.dataset.page === step)),
+    fail: () => section.classList.remove('story-on'),
+  });
+});
+
+if (!calm) {
+  document.querySelectorAll('.shot[data-scene]').forEach((shot) => playScene({
+    name: shot.dataset.scene, box: shot, parent: shot, slot: shot, small: true,
+    // starts low on the screen and is complete a little above the middle
+    progress: () => { const at = shot.getBoundingClientRect(); return (0.86 - (at.top + at.height / 2) / innerHeight) / 0.52; },
+    ready: () => { shot.classList.add('live'); shot.style.transform = ''; },
+  }));
+  // get them ready while the visitor reads the top of the page, not in the middle of scrolling
+  addEventListener('load', () => setTimeout(() => loaders.shift()?.(), 1200));
+}
+
 // Services page: count ticked documents and carry them to the enquiry form
 document.querySelectorAll('.detail .ticks').forEach((list) => {
   const section = list.closest('.detail');
@@ -171,4 +289,29 @@ if (form) {
     note.classList.add('done');
     note.textContent = 'Your message should now be open in your email or WhatsApp. Press send there to finish. If nothing opened, write to patelniraliofficial@gmail.com.';
   });
+}
+
+// Markets: one binder is turned to show its cover, the rest show their spines
+const binders = [...document.querySelectorAll('.binder')];
+binders.forEach((binder) => binder.querySelector('.spine').addEventListener('click', () => {
+  binders.forEach((b) => {
+    b.classList.toggle('open', b === binder);
+    b.querySelector('.spine').setAttribute('aria-expanded', b === binder);
+  });
+}));
+
+// The 3D molecule loads when it is about to be seen
+const moleculeCanvas = document.querySelector('.molecule canvas');
+if (moleculeCanvas) {
+  const near = new IntersectionObserver(async ([entry]) => {
+    if (!entry.isIntersecting) return;
+    near.disconnect();
+    try {
+      const { molecule } = await import('./scene.js');
+      molecule(moleculeCanvas);
+    } catch {
+      moleculeCanvas.closest('figure').remove();
+    }
+  }, { rootMargin: '400px' });
+  near.observe(moleculeCanvas);
 }

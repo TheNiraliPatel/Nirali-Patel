@@ -1,4 +1,4 @@
-// Bold homepage only: loose documents gather into the dossier while scrolling.
+// Homepage hero: loose documents and products gather into the dossier while scrolling.
 // Without this script, or with reduced motion, the normal homepage is shown.
 (() => {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
@@ -24,7 +24,8 @@
   const clamp = (n) => Math.min(1, Math.max(0, n));
   const ease = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 
-  let pinned, fit, width, height, shown = -1, frame;
+  let pinned, fit, width, height, shown = -1, frame, scene;
+  const tilt = { x: 0, y: 0, toX: 0, toY: 0 }; // follows the pointer, in degrees
 
   function measure() {
     pinned = innerWidth > 960 && innerHeight >= 640;
@@ -34,6 +35,7 @@
     root.classList.toggle('pinned', pinned);
     width = dossier.offsetWidth;
     height = dossier.offsetHeight;
+    scene?.measure(pinned, fit);
     shown = -1;
     update();
   }
@@ -50,8 +52,9 @@
 
   function draw(p) {
     const settle = 1 - ease(clamp(p / 0.9));
-    dossier.style.transform = settle < 0.001 ? '' :
-      `perspective(1600px) rotateX(${22 * settle}deg) rotateZ(${-5 * settle}deg) scale(${1 - (1 - 0.68 * fit) * settle})`;
+    const still = settle < 0.001 && !tilt.x && !tilt.y;
+    dossier.style.transform = still ? '' :
+      `perspective(1600px) rotateX(${22 * settle + tilt.x}deg) rotateY(${tilt.y}deg) rotateZ(${-5 * settle}deg) scale(${1 - (1 - 0.68 * fit) * settle})`;
 
     const spreadX = pinned ? 1 : 0.6;
     const spreadY = pinned ? 1 : 0.56;
@@ -63,20 +66,47 @@
     });
     moduleTabs.forEach((tab, i) => tab.style.setProperty('--tuck', 1 - ease(clamp((p - 0.3 - i * 0.1) / 0.25))));
     caption.style.opacity = clamp((p - 0.88) / 0.12);
+    scene?.draw(p, (tilt.x * Math.PI) / 180, (tilt.y * Math.PI) / 180);
   }
 
-  // Follow the scroll position with a little weight, then stop
+  // Follow the scroll position and the pointer with a little weight, then stop
+  const follow = (from, to, rate, near) => (Math.abs(to - from) < near ? to : from + (to - from) * rate);
   function update() {
     cancelAnimationFrame(frame);
     const target = progress();
-    if (shown < 0) shown = target;
-    shown += (target - shown) * 0.16;
-    if (Math.abs(target - shown) < 0.001) shown = target;
+    shown = shown < 0 ? target : follow(shown, target, 0.16, 0.001);
+    tilt.x = follow(tilt.x, tilt.toX, 0.1, 0.01);
+    tilt.y = follow(tilt.y, tilt.toY, 0.1, 0.01);
     draw(shown);
-    if (shown !== target) frame = requestAnimationFrame(update);
+    if (shown !== target || tilt.x !== tilt.toX || tilt.y !== tilt.toY) frame = requestAnimationFrame(update);
   }
 
   measure();
   addEventListener('scroll', update, { passive: true });
   addEventListener('resize', measure);
+
+  if (matchMedia('(hover: hover) and (pointer: fine)').matches) {
+    const aim = (x, y) => { tilt.toX = x; tilt.toY = y; cancelAnimationFrame(frame); frame = requestAnimationFrame(update); };
+    ground.addEventListener('pointermove', (e) => pinned && aim((0.5 - e.clientY / innerHeight) * 5, (e.clientX / innerWidth - 0.5) * 8));
+    ground.addEventListener('pointerleave', () => aim(0, 0));
+  }
+
+  // The 3D products load after the page is ready. If they cannot, the papers still work.
+  const load = async () => {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'products';
+    canvas.setAttribute('aria-hidden', 'true');
+    try {
+      const { hero } = await import('./scene.js');
+      dossier.after(canvas);
+      scene = hero(canvas, dossier);
+      measure();
+      requestAnimationFrame(() => canvas.classList.add('ready'));
+    } catch {
+      scene = null;
+      canvas.remove();
+    }
+  };
+  if (document.readyState === 'complete') load();
+  else addEventListener('load', load, { once: true });
 })();
